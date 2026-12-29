@@ -13,6 +13,8 @@ permissions:
 jobs:
   update-calendar:
     runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.publish.outputs.revision }}
 
     steps:
       - name: Checkout
@@ -42,6 +44,7 @@ jobs:
           date -u > last-run.txt
 
       - name: Commit updates
+        id: publish
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
@@ -52,3 +55,33 @@ jobs:
           git commit -m "Update calendar" --allow-empty
 
           git push
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  check-uids:
+    needs: update-calendar
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    continue-on-error: true
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The triggering commit predates the generated calendar.
+          ref: ${{ needs.update-calendar.outputs.published }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install calendar checker
+        run: |
+          python -m pip install --only-binary=:all: 'https://github.com/salfetka-gold/ical-uid-audit/releases/download/v0.4.0/ical_uid_audit-0.4.0-py3-none-any.whl#sha256=2e78dbf4607306591b96a86314e8ba8873db6251779f63a1870ef123100aeab3'
+      - name: Check published event identities
+        run: |
+          status=0
+          ical-uid-audit unique docs/oslo-all.ics || status=$?
+          if [ "$status" -eq 1 ]; then
+            echo "::warning file=docs/oslo-all.ics::Repeated event IDs. Review the VEVENT positions in the log before merging or removing listings."
+          else
+            exit "$status"
+          fi
